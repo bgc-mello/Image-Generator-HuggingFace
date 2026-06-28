@@ -1,0 +1,137 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import threading
+from PIL import Image, ImageTk
+from huggingface_hub import InferenceClient
+import io
+
+class ImageGeneratorApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("HF Threaded Image Generator")
+        self.root.geometry("600x750")
+        self.root.resizable(False, False)
+
+        # Track threading & image state
+        self.image_data = None
+        self.tk_image = None
+        self.is_generating = False
+
+        self.setup_ui()
+
+    def setup_ui(self):
+        """Builds a clean, organized user interface."""
+        # Main Container
+        main_frame = ttk.Frame(self.root, padding="20")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        # Title
+        title_label = ttk.Label(main_frame, text="AI Image Generator", font=("Helvetica", 18, "bold"))
+        title_label.pack(pady=(0, 15))
+
+        # API Key Input
+        ttk.Label(main_frame, text="Hugging Face API Key:", font=("Helvetica", 10, "bold")).pack(anchor=tk.W)
+        self.api_entry = ttk.Entry(main_frame, show="*", width=60)
+        self.api_entry.pack(fill=tk.X, pady=(0, 15))
+
+        # Prompt Input
+        ttk.Label(main_frame, text="Enter Prompt:", font=("Helvetica", 10, "bold")).pack(anchor=tk.W)
+        self.prompt_entry = ttk.Entry(main_frame, width=60)
+        self.prompt_entry.pack(fill=tk.X, pady=(0, 15))
+        self.prompt_entry.insert(0, "A futuristic city at sunset, cinematic lighting, 8k resolution")
+
+        # Generate Button
+        self.generate_btn = ttk.Button(main_frame, text="Generate Image", command=self.start_generation_thread)
+        self.generate_btn.pack(pady=10)
+
+        # Status / Progress Indicator
+        self.status_label = ttk.Label(main_frame, text="Ready", font=("Helvetica", 10, "italic"), foreground="gray")
+        self.status_label.pack(pady=5)
+
+        # Image Display Canvas / Frame
+        self.image_frame = ttk.Frame(main_frame, width=512, height=512, relief="groove", borderwidth=2)
+        self.image_frame.pack_propagate(False) # Prevents frame from shrinking
+        self.image_frame.pack(pady=15)
+
+        self.canvas_label = ttk.Label(self.image_frame, text="Your masterpiece will appear here")
+        self.canvas_label.pack(expand=True)
+
+    def start_generation_thread(self):
+        """Spawns a background thread so the GUI stays buttery smooth."""
+        if self.is_generating:
+            return # Prevent double clicks
+
+        api_key = self.api_entry.get().strip()
+        prompt = self.prompt_entry.get().strip()
+
+        if not api_key:
+            messagebox.showerror("Error", "Please enter your Hugging Face API Key.")
+            return
+        if not prompt:
+            messagebox.showerror("Error", "Please enter a prompt.")
+            return
+
+        # Disable UI elements and update status
+        self.set_ui_state(disabled=True)
+        self.status_label.config(text="Connecting to Hugging Face and generating... (Hold tight!)", foreground="blue")
+
+        # Create and launch the thread
+        generation_thread = threading.Thread(target=self.fetch_image_from_api, args=(api_key, prompt))
+        generation_thread.daemon = True  # Allows program to exit cleanly if window is closed
+        generation_thread.start()
+
+        # Start monitoring the thread safely from the main GUI loop
+        self.root.after(100, lambda: self.check_thread_status(generation_thread))
+
+    def fetch_image_from_api(self, api_key, prompt):
+        """This runs entirely in the background thread."""
+        try:
+            # Using FLUX.1-schnell for blazing fast, high-quality generations
+            client = InferenceClient(model="black-forest-labs/FLUX.1-schnell", token=api_key)
+
+            # Request the image generation
+            self.image_data = client.text_to_image(prompt)
+            self.error_message = None
+        except Exception as e:
+            self.image_data = None
+            self.error_message = str(e)
+
+    def check_thread_status(self, thread):
+        """Safely monitors the background thread without blocking the GUI."""
+        if thread.is_alive():
+            # Thread is still working; check again in 100ms
+            self.root.after(100, lambda: self.check_thread_status(thread))
+        else:
+            # Thread finished! Handle the results back on the main thread
+            self.set_ui_state(disabled=False)
+
+            if self.error_message:
+                self.status_label.config(text="Generation failed.", foreground="red")
+                messagebox.showerror("API Error", f"Something went wrong:\n{self.error_message}")
+            elif self.image_data:
+                self.status_label.config(text="Success! Image generated.", foreground="green")
+                self.display_image(self.image_data)
+
+    def display_image(self, pil_img):
+        """Resizes and renders the Pillow image onto the Tkinter interface."""
+        # Resize image to fit nicely into our 512x512 frame
+        pil_img = pil_img.resize((512, 512), Image.Resampling.LANCZOS)
+
+        # Convert PIL image to Tkinter-compatible photo image
+        self.tk_image = ImageTk.PhotoImage(pil_img)
+
+        # Update UI
+        self.canvas_label.config(image=self.tk_image, text="")
+
+    def set_ui_state(self, disabled):
+        """Helper to lock/unlock inputs during generation."""
+        state = tk.DISABLED if disabled else tk.NORMAL
+        self.is_generating = disabled
+        self.generate_btn.config(state=state)
+        self.prompt_entry.config(state=state)
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = ImageGeneratorApp(root)
+    root.mainloop()
